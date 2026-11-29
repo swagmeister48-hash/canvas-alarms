@@ -40,7 +40,7 @@ jobs:
           echo '<!doctype html><title>nothing here</title>' > site/index.html
           if [ -n "$CANVAS_FEED_ABE" ] && [ -n "$SLUG_ABE" ]; then
             python3 tools/alarm_feed.py --feed "$CANVAS_FEED_ABE" --extras extras/abe.json \
-              --exclude "Leeds Business Minor,Engagement" --name "Abe — classes" --out "site/$SLUG_ABE.ics"
+              --exclude "Leeds Business Minor,Engagement" --name "Abe — classes" --group --out "site/$SLUG_ABE.ics"
           fi
           if [ -n "$CANVAS_FEED_GF" ] && [ -n "$SLUG_GF" ]; then
             EXTRAS=""; [ -f extras/gf.json ] && EXTRAS="--extras extras/gf.json"

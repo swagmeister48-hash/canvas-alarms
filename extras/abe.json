@@ -5,6 +5,11 @@
   "note": "label only — no dueAt, so it adds nothing to the calendar"
  },
  {
+  "course": "BUSM 2011",
+  "short": "MGMT",
+  "note": "label only — no dueAt, so it adds nothing to the calendar"
+ },
+ {
   "id": "a2754824",
   "course": "BUSM 2020",
   "short": "ACCT",

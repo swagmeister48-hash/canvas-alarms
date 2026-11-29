@@ -18,6 +18,11 @@ Alarms (per event, as absolute times, so they behave the same on every phone):
      a midterm at 6:30 PM), one hour before it starts instead
 Canvas sends assignments as all-day dates; those become 11:59 PM local, the real deadline, so the
 alarms land where you'd expect.
+
+With --group, items whose alarms land at the same instant share one alarm instead of ringing once
+each: 25 things due Thursday night ring once at 5 PM Wednesday ("27 due tomorrow: MGMT ×25, DOC ×1,
+FIN ×1"). A small digest event at that instant carries the shared alarm; the items stay on the
+calendar, quiet for that instant. An item alone at its instant keeps its own alarm as before.
 """
 import argparse
 import datetime as dt
@@ -38,6 +43,8 @@ ap.add_argument("--exclude", default="", help="comma-separated course-name fragm
 ap.add_argument("--name", default="Classes (due dates)")
 ap.add_argument("--before", default="17:00", help="HH:MM local, the day before")
 ap.add_argument("--dayof", default="23:00", help="HH:MM local, the day it's due")
+ap.add_argument("--group", action="store_true",
+                help="items whose alarms fall at the same instant share one digest alarm instead of one each")
 a = ap.parse_args()
 
 TZ = ZoneInfo(a.tz)
@@ -187,12 +194,59 @@ out = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//sko board//canvas alarms//EN
        "METHOD:PUBLISH", f"X-WR-CALNAME:{esc(a.name)}", f"X-WR-TIMEZONE:{a.tz}",
        "X-PUBLISHED-TTL:PT1H", "REFRESH-INTERVAL;VALUE=DURATION:PT1H"]
 now = dt.datetime.now(dt.timezone.utc)
-kept = dropped = 0
+dropped = 0
+keep = []
 for e in sorted(events, key=lambda x: x["due"]):
     if any(d in e["course"].lower() or d in e["title"].lower() for d in DROP):
         dropped += 1
         continue
-    label = f"{e['short']} · {e['title']}" if e["short"] else e["title"]
+    e["label"] = f"{e['short']} · {e['title']}" if e["short"] else e["title"]
+    e["when"] = sorted({z(w): w for w in (e.get("alarms") or alarms_for(e["due"]))}.values())
+    keep.append(e)
+
+# --group: when several items' alarms land on the same instant, those items give up that alarm and one
+# digest event sitting at the instant carries it, titled with the count and the courses.
+digests = []
+if a.group:
+    at = {}
+    for e in keep:
+        for w in e["when"]:
+            at.setdefault(z(w), []).append(e)
+    for key, members in sorted(at.items()):
+        if len(members) < 2:
+            continue
+        for e in members:
+            e["when"] = [w for w in e["when"] if z(w) != key]
+        instant = dt.datetime.strptime(key, "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc)
+        if instant < now - dt.timedelta(days=1):
+            continue                     # long past: nothing left to ring, keep old days uncluttered
+        loc = instant.astimezone(TZ)
+        dues = sorted({m["due"] for m in members})
+        first = dues[0].astimezone(TZ)
+        if first.date() == loc.date():
+            day = "tonight" if first.hour >= 17 else "today"
+        elif first.date() == loc.date() + dt.timedelta(days=1):
+            day = "tomorrow"
+        else:
+            day = first.strftime("%a %b %-d")
+        when = f"{day} {first.strftime('%-I:%M %p')}" if len(dues) == 1 else day
+        counts = {}
+        for m in members:
+            counts[m["short"] or "other"] = counts.get(m["short"] or "other", 0) + 1
+        mix = ", ".join(f"{k} ×{v}" for k, v in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+        title = f"{len(members)} due {when}: {mix}"
+        lines = [f"{m['label']} — {m['due'].astimezone(TZ).strftime('%a %-m/%-d %-I:%M %p')}" for m in members]
+        if len(lines) > 40:
+            lines = lines[:40] + [f"…and {len(lines) - 40} more"]
+        listing = esc("\n".join(lines))
+        digests.append(["BEGIN:VEVENT", f"UID:sko-digest-{key}", f"DTSTAMP:{z(now)}", f"DTSTART:{key}",
+                        f"DTEND:{key}", f"SUMMARY:{esc(title)}", f"DESCRIPTION:{listing}",
+                        "BEGIN:VALARM", "ACTION:DISPLAY", f"TRIGGER;VALUE=DATE-TIME:{key}",
+                        f"DESCRIPTION:{esc(title)}", "END:VALARM", "END:VEVENT"])
+
+kept = alarms = 0
+for e in keep:
+    label = e["label"]
     body = " \\n\\n".join(x for x in [esc(e["desc"]), esc(e["url"])] if x)
     ev = ["BEGIN:VEVENT", f"UID:{e['uid']}", f"DTSTAMP:{z(now)}", f"DTSTART:{z(e['due'])}", f"DTEND:{z(e['due'])}",
           f"SUMMARY:{esc(label)}"]
@@ -202,12 +256,18 @@ for e in sorted(events, key=lambda x: x["due"]):
         ev.append(f"LOCATION:{esc(e['location'])}")
     if body:
         ev.append(f"DESCRIPTION:{body}")
-    for when in (e.get("alarms") or alarms_for(e["due"])):
+    for when in e["when"]:
         ev += ["BEGIN:VALARM", "ACTION:DISPLAY", f"TRIGGER;VALUE=DATE-TIME:{z(when)}",
                f"DESCRIPTION:{esc(label)}", "END:VALARM"]
+        alarms += 1
     ev.append("END:VEVENT")
     out += ev
     kept += 1
+for d in digests:
+    out += d
+alarms += len(digests)
 out.append("END:VCALENDAR")
 open(a.out, "w", newline="").write("\r\n".join(fold(l) for l in out) + "\r\n")
-print(f"{kept} events, 2 alarms each ({a.before} day before, {a.dayof} day of / 1h before a timed one); {dropped} dropped -> {a.out}")
+how = (f"{len(digests)} of them shared by items that ring at the same time" if a.group
+       else f"{a.before} day before, {a.dayof} day of / 1h before a timed one")
+print(f"{kept} events, {alarms} alarms ({how}); {dropped} dropped -> {a.out}")
